@@ -70,18 +70,28 @@ static int ds2484_configure(const struct device *dev, enum w1_settings_type type
 	const struct ds2484_config *config = dev->config;
 	struct ds2484_data *data = dev->data;
 
+	uint8_t reg;
+
 	switch (type) {
 	case W1_SETTING_SPEED:
 		WRITE_BIT(data->reg_device_config, DEVICE_1WS_pos, value);
+		reg = data->reg_device_config;
 		break;
 	case W1_SETTING_STRONG_PULLUP:
-		WRITE_BIT(data->reg_device_config, DEVICE_SPU_pos, value);
+		/*
+		 * SPU arms the strong pullup for the next 1-Wire Write Byte or Single Bit, and
+		 * the device clears it when the strong pullup ends. Keeping it in reg_device_config
+		 * would set it again with every later configuration write, so that the next
+		 * 1-Wire reset ran with the strong pullup armed and misread the presence pulse.
+		 */
+		reg = data->reg_device_config;
+		WRITE_BIT(reg, DEVICE_SPU_pos, value);
 		break;
 	default:
 		return -EINVAL;
 	}
 
-	return ds2482_84_write_config(&config->i2c_spec, data->reg_device_config);
+	return ds2482_84_write_config(&config->i2c_spec, reg);
 }
 
 #ifdef CONFIG_PM_DEVICE
