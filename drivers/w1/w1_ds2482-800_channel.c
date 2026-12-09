@@ -51,6 +51,13 @@ static int ds2482_write_bit(const struct device *dev, bool bit)
 	return ds2482_84_write_bit(&config->i2c_spec, bit);
 }
 
+static int ds2482_triplet(const struct device *dev, bool dir)
+{
+	const struct ds2482_config *config = dev->config;
+
+	return ds2482_84_triplet(&config->i2c_spec, dir);
+}
+
 static int ds2482_read_byte(const struct device *dev)
 {
 	const struct ds2482_config *config = dev->config;
@@ -161,6 +168,7 @@ static DEVICE_API(w1, ds2482_driver_api) = {
 	.read_byte = ds2482_read_byte,
 	.write_byte = ds2482_write_byte,
 	.configure = ds2482_configure,
+	.triplet = ds2482_triplet,
 	.change_bus_lock = ds2482_change_bus_lock,
 };
 

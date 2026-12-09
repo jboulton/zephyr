@@ -8,6 +8,7 @@
 #define ZEPHYR_DRIVERS_W1_W1_DS2482_84_H_
 
 #include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/w1.h>
 #include <zephyr/kernel.h>
 
 #define CMD_1WT	 0x78
@@ -213,6 +214,34 @@ static inline int ds2482_84_single_bit(const struct i2c_dt_spec *spec, uint8_t b
 	} while (reg & STATUS_1WB_msk);
 
 	return reg & STATUS_SBR_msk ? 1 : 0;
+}
+
+/*
+ * The 1-Wire triplet command: two read slots, then a write slot with the bit read, or with
+ * dir where both bits read were 0. The status register holds the three bits.
+ */
+static inline int ds2482_84_triplet(const struct i2c_dt_spec *spec, bool dir)
+{
+	int ret;
+
+	uint8_t param = dir ? BIT_SET_msk : BIT_CLR_msk;
+	uint8_t reg;
+
+	ret = ds2482_84_write(spec, CMD_1WT, &param);
+	if (ret < 0) {
+		return ret;
+	}
+
+	do {
+		ret = ds2482_84_read(spec, REG_NONE, &reg);
+		if (ret < 0) {
+			return ret;
+		}
+	} while (reg & STATUS_1WB_msk);
+
+	return (int)((((reg & STATUS_SBR_msk) != 0U) ? W1_TRIPLET_ID_BIT : 0U) |
+		     (((reg & STATUS_TSB_msk) != 0U) ? W1_TRIPLET_CMP_BIT : 0U) |
+		     (((reg & STATUS_DIR_msk) != 0U) ? W1_TRIPLET_DIR : 0U));
 }
 
 static inline int ds2482_84_read_bit(const struct i2c_dt_spec *spec)
