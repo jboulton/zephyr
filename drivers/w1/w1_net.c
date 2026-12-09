@@ -22,6 +22,47 @@ LOG_MODULE_REGISTER(w1, CONFIG_W1_LOG_LEVEL);
 #define W1_SEARCH_LAST_PERIPHERAL  65
 #define W1_SEARCH_NO_PERIPHERAL    66
 
+/*
+ * One bit of a ROM search: read the bit and its complement, then write the
+ * direction taken, which is dir where the peripherals disagree. Returns a mask
+ * of W1_TRIPLET_* flags. Uses the controller's triplet operation when it has
+ * one, which takes one bus transaction instead of three.
+ */
+static int search_triplet(const struct device *dev, bool dir)
+{
+	const struct w1_driver_api *api = DEVICE_API_GET(w1, dev);
+	bool id_bit;
+	bool cmp_bit;
+	int ret;
+
+	if (api->triplet != NULL) {
+		return api->triplet(dev, dir);
+	}
+
+	ret = w1_read_bit(dev);
+	if (ret < 0) {
+		return ret;
+	}
+	id_bit = (bool)ret;
+	ret = w1_read_bit(dev);
+	if (ret < 0) {
+		return ret;
+	}
+	cmp_bit = (bool)ret;
+	if (id_bit && cmp_bit) {
+		return (int)(W1_TRIPLET_ID_BIT | W1_TRIPLET_CMP_BIT);
+	}
+	if (id_bit != cmp_bit) {
+		dir = id_bit;
+	}
+	ret = w1_write_bit(dev, dir);
+	if (ret < 0) {
+		return ret;
+	}
+	return (int)((id_bit ? W1_TRIPLET_ID_BIT : 0U) | (cmp_bit ? W1_TRIPLET_CMP_BIT : 0U) |
+		     (dir ? W1_TRIPLET_DIR : 0U));
+}
+
 /* @brief Search bus for next peripheral.
  *
  * This function searches the next 1-Wire peripheral on the bus.
@@ -66,9 +107,8 @@ static int search_peripheral(const struct device *dev, uint8_t command,
 			     uint64_t *rom_inv_64)
 {
 	int ret;
+	uint32_t triplet;
 	size_t next_discrepancy;
-	bool last_id_bit;
-	bool last_complement_id_bit;
 
 	ARG_UNUSED(family);
 	__ASSERT_NO_MSG(command == W1_CMD_SEARCH_ROM ||
@@ -90,18 +130,24 @@ static int search_peripheral(const struct device *dev, uint8_t command,
 	next_discrepancy = W1_SEARCH_LAST_PERIPHERAL;
 
 	for (size_t id_bit_nr = 1; id_bit_nr < W1_SEARCH_LAST_PERIPHERAL; id_bit_nr++) {
-		ret = w1_read_bit(dev);
-		if (ret < 0) {
-			return ret;
-		}
-		last_id_bit = (bool)ret;
-		ret = w1_read_bit(dev);
-		if (ret < 0) {
-			return ret;
-		}
-		last_complement_id_bit = (bool)ret;
+		/*
+		 * Where the peripherals disagree (bit and complement both 0):
+		 * - id_bit_nr > last_discrepancy: start with the branch of 1s
+		 * - id_bit_nr < last_discrepancy: follow the same branch as before
+		 * - id_bit_nr == last_discrepancy: the 1 branch is done, take 0
+		 */
+		bool dir = (id_bit_nr > *last_discrepancy) ||
+			   ((id_bit_nr < *last_discrepancy) &&
+			    ((*rom_inv_64 & BIT64(id_bit_nr - 1)) != 0U));
 
-		if (last_id_bit && last_complement_id_bit) {
+		ret = search_triplet(dev, dir);
+		if (ret < 0) {
+			return ret;
+		}
+		triplet = (uint32_t)ret;
+
+		if ((triplet & (W1_TRIPLET_ID_BIT | W1_TRIPLET_CMP_BIT)) ==
+		    (W1_TRIPLET_ID_BIT | W1_TRIPLET_CMP_BIT)) {
 			/*
 			 * No peripheral participating:
 			 * We can stop following the branch.
@@ -109,47 +155,18 @@ static int search_peripheral(const struct device *dev, uint8_t command,
 			LOG_DBG("No peripheral participating");
 			*last_discrepancy = W1_SEARCH_NO_PERIPHERAL;
 			return 0;
-		} else if (last_id_bit != last_complement_id_bit) {
-			/*
-			 * All peripherals connected have same ROM bit value:
-			 * We can directly follow last_id_bit branch.
-			 */
-		} else {
-			/*
-			 * Discrepancy detected: bit value at id_bit_nr does
-			 * not match for all peripherals on the bus.
-			 */
-			if ((id_bit_nr > *last_discrepancy) ||
-			    ((id_bit_nr < *last_discrepancy) &&
-			     (*rom_inv_64 & BIT64(id_bit_nr - 1)))) {
-				/*
-				 * - id_bit_nr > last_discrepancy:
-				 *     Start always w/ branch of 1s
-				 * - id_bit_nr < last_discrepancy:
-				 *     Follow same branch as before
-				 */
-				last_id_bit = true;
-				next_discrepancy = id_bit_nr;
-			} else {
-				/*
-				 * - id_bit_nr == last_discrepancy:
-				 *     1-path already done, therefore go 0 path
-				 * - id_bit_nr < last_discrepancy:
-				 *     Follow same branch as before
-				 */
-			}
+		}
+		if (triplet == W1_TRIPLET_DIR) {
+			/* Discrepancy, and the branch of 1s taken: come back for the 0s */
+			next_discrepancy = id_bit_nr;
 		}
 
 		/*
-		 * Send and store the chosen bit: all not matching peripherals will
+		 * The chosen bit was sent: all not matching peripherals will
 		 * no longer participate in this search until they are reset.
 		 */
-		ret = w1_write_bit(dev, last_id_bit);
-		if (ret < 0) {
-			return ret;
-		}
 		*rom_inv_64 &= ~BIT64(id_bit_nr - 1);
-		*rom_inv_64 |= last_id_bit ? BIT64(id_bit_nr - 1) : 0;
+		*rom_inv_64 |= ((triplet & W1_TRIPLET_DIR) != 0U) ? BIT64(id_bit_nr - 1) : 0U;
 	}
 
 	*last_discrepancy = next_discrepancy;

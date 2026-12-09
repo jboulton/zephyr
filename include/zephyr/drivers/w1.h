@@ -191,6 +191,29 @@ typedef int (*w1_configure_t)(const struct device *dev,
  */
 typedef int (*w1_change_bus_lock_t)(const struct device *dev, bool lock);
 
+/** @brief Search triplet result: the bit read from the peripherals. */
+#define W1_TRIPLET_ID_BIT  BIT(0)
+/** @brief Search triplet result: the complement bit read from the peripherals. */
+#define W1_TRIPLET_CMP_BIT BIT(1)
+/** @brief Search triplet result: the direction bit written. */
+#define W1_TRIPLET_DIR     BIT(2)
+
+/**
+ * @brief Perform one bit of a ROM search in a single operation.
+ *
+ * Reads a bit and its complement from the bus, then writes the direction to
+ * follow: the bit read when the two differ, @p dir when both are 0 (the
+ * peripherals disagree). Nothing is written when both are 1 (no peripheral
+ * answered).
+ *
+ * @param[in] dev Pointer to the device structure for the driver instance.
+ * @param dir     Direction to take when the peripherals disagree.
+ *
+ * @return A mask of W1_TRIPLET_ID_BIT, W1_TRIPLET_CMP_BIT and W1_TRIPLET_DIR,
+ *         or a negative error code.
+ */
+typedef int (*w1_triplet_t)(const struct device *dev, bool dir);
+
 /**
  * @driver_ops{1-Wire}
  */
@@ -227,6 +250,14 @@ __subsystem struct w1_driver_api {
 	 * If not implemented, the subsystem falls back to a mutex-based lock.
 	 */
 	w1_change_bus_lock_t change_bus_lock;
+	/**
+	 * @driver_ops_optional @copybrief w1_triplet_t
+	 *
+	 * If not implemented, a ROM search falls back to two
+	 * @ref w1_driver_api.read_bit calls and one @ref w1_driver_api.write_bit
+	 * call per ROM bit.
+	 */
+	w1_triplet_t triplet;
 };
 
 /** @} */
